@@ -1,275 +1,486 @@
-import { useCallback, useEffect, useState } from 'react';
-import axios from 'axios';
-import { PDFDocument, rgb, StandardFonts } from 'pdf-lib';
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { PDFDocument } from "pdf-lib";
+import { editorReducer, initialEditorState } from "../context/editorReducer";
+import { getErrorMessage, pdfApi, signatureApi } from "../services/api";
+import {
+  applyLocalPagePlan,
+  generateClientPdfBlobUrl,
+  validateRequiredFields,
+} from "../utils/pdfHelper";
+import { useToast } from "../context/ToastContext";
 
 export const usePdf = (pdfId, localFile) => {
-  const [pdfUrl, setPdfUrl] = useState(null);
-  const [fileName, setFileName] = useState('No file selected');
+  const toast = useToast();
+  const [state, dispatch] = useReducer(editorReducer, initialEditorState);
+
+  const [pdfSourceUrl, setPdfSourceUrl] = useState(null);
+  const [pdfBytes, setPdfBytes] = useState(null);
   const [numPages, setNumPages] = useState(0);
   const [currentPage, setCurrentPage] = useState(1);
-  const [fields, setFields] = useState([]);         // renamed for clarity
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [pageUpdating, setPageUpdating] = useState(false);
+  const [savedSignatures, setSavedSignatures] = useState([]);
 
-  // Reset all state
-  const reset = () => {
-  setPdfUrl(null);
-  setFileName('No file selected');
-  setNumPages(0);
-  setCurrentPage(1);
-  setFields([]);
-  setLoading(false);
-};
+  const blobUrlRef = useRef(null);
+  const loadSeqRef = useRef(0);
+  const autosaveTimerRef = useRef(null);
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
 
+  const revokeSourceBlob = useCallback(() => {
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
+  }, []);
 
-  // Load from backend
+  const extractPageDimsFromBytes = useCallback(async (bytes) => {
+    const doc = await PDFDocument.load(bytes);
+    const dims = {};
+    doc.getPages().forEach((page, index) => {
+      const { width, height } = page.getSize();
+      const angle = ((page.getRotation()?.angle || 0) % 360 + 360) % 360;
+      dims[index + 1] =
+        angle === 90 || angle === 270
+          ? { width: height, height: width }
+          : { width, height };
+    });
+    return dims;
+  }, []);
+
+  const loadSignatures = useCallback(async () => {
+    try {
+      const res = await signatureApi.list();
+      setSavedSignatures(res.data?.data || []);
+    } catch {
+      // Non-blocking if user isn't authenticated yet
+    }
+  }, []);
+
   const loadPdfFromBackend = useCallback(async () => {
+    if (!pdfId) return;
+    const seq = ++loadSeqRef.current;
     try {
       setLoading(true);
-      const res = await axios.get(`${import.meta.env.VITE_BACKEND_URL}/api/v1/pdfs/${pdfId}`);
-      const data = res.data.data;
-      setPdfUrl(data.pdfUrl);
-      setFileName(data.name);
-      setFields(data.fields || []);
+      const [metaRes, fileRes] = await Promise.all([
+        pdfApi.getById(pdfId),
+        pdfApi.getFileBuffer(pdfId),
+      ]);
+      if (seq !== loadSeqRef.current) return;
+
+      const data = metaRes.data.data;
+      const bytes = new Uint8Array(fileRes.data);
+      const dims = await extractPageDimsFromBytes(bytes);
+      if (seq !== loadSeqRef.current) return;
+
+      revokeSourceBlob();
+      const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+      blobUrlRef.current = blobUrl;
+
+      setPdfBytes(bytes);
+      setPdfSourceUrl(blobUrl);
+      setNumPages(Object.keys(dims).length || data.pageCount || 1);
+      setCurrentPage(1);
+
+      dispatch({
+        type: "INIT_DOCUMENT",
+        fields: data.fields || [],
+        coordinateSpace: data.coordinateSpace || "pdfPoints",
+        docName: data.name,
+        status: data.status === "completed" ? "completed" : "draft",
+        pageDimensions: dims,
+        lastSavedAt: data.updatedAt ? new Date(data.updatedAt) : null,
+      });
     } catch (err) {
-      console.error("Failed to load PDF", err);
+      if (seq === loadSeqRef.current) {
+        toast.error(getErrorMessage(err, "Failed to load PDF document"));
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [pdfId]);
+  }, [pdfId, extractPageDimsFromBytes, revokeSourceBlob, toast]);
 
-  // Load from local file
-  const handleLocalPdf = useCallback(() => {
-    if (!localFile) return;
-    setLoading(true);
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setPdfUrl(reader.result);
-      setFileName(localFile.name);
-      setFields([]); // No fields for a new file until they’re added
-      setLoading(false);
-    };
-    reader.readAsDataURL(localFile);
-  }, [localFile]);
+  const loadLocalFile = useCallback(
+    async (file) => {
+      if (!file) return;
+      const seq = ++loadSeqRef.current;
+      try {
+        setLoading(true);
+        const arrayBuf = await file.arrayBuffer();
+        if (seq !== loadSeqRef.current) return;
 
-  // Respond to new id or file
+        const bytes = new Uint8Array(arrayBuf);
+        const dims = await extractPageDimsFromBytes(bytes);
+        if (seq !== loadSeqRef.current) return;
+
+        revokeSourceBlob();
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+        blobUrlRef.current = blobUrl;
+
+        setPdfBytes(bytes);
+        setPdfSourceUrl(blobUrl);
+        setNumPages(Object.keys(dims).length || 1);
+        setCurrentPage(1);
+
+        dispatch({
+          type: "INIT_DOCUMENT",
+          fields: [],
+          coordinateSpace: "pdfPoints",
+          docName: file.name,
+          status: "draft",
+          pageDimensions: dims,
+        });
+      } catch {
+        if (seq === loadSeqRef.current) {
+          toast.error("Could not read the selected PDF file. It may be corrupted.");
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [extractPageDimsFromBytes, revokeSourceBlob, toast]
+  );
+
   useEffect(() => {
-    reset();
+    loadSignatures();
+  }, [loadSignatures]);
+
+  useEffect(() => {
+    const seqController = loadSeqRef;
     if (localFile) {
-      handleLocalPdf();
+      loadLocalFile(localFile);
     } else if (pdfId) {
       loadPdfFromBackend();
     } else {
-      setLoading(false);
+      seqController.current++;
+      revokeSourceBlob();
+      setPdfBytes(null);
+      setPdfSourceUrl(null);
+      setNumPages(0);
+      setCurrentPage(1);
+      dispatch({ type: "INIT_DOCUMENT", fields: [] });
     }
-    // eslint-disable-next-line
-  }, [pdfId, localFile, loadPdfFromBackend, handleLocalPdf]);
+    return () => {
+      seqController.current++;
+      revokeSourceBlob();
+    };
+  }, [pdfId, localFile, loadLocalFile, loadPdfFromBackend, revokeSourceBlob]);
 
-  // Save updated fields to backend for existing PDFs
-  const handleSave = async () => {
-    try {
-      const cleanedFields = fields.map(field => ({
-        _id       : field._id && /^[a-f\d]{24}$/i.test(field._id) ? field._id : undefined,
-        fieldType : field.fieldType,
-        label     : field.label || '',
-        value     : field.value || '',
-        pageNumber: field.pageNumber,
-        position  : {
-          x: field.position?.x || 0,
-          y: field.position?.y || 0,
-        },
-        width     : field.width || 200,
-        height    : field.height || 40,
-        options   : field.options || []
-      }));
+  // Warn user on browser close/refresh when unsaved changes exist
+  useEffect(() => {
+    const handler = (e) => {
+      if (state.isDirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [state.isDirty]);
 
-      console.log("first: ", cleanedFields)
+  const serializeFields = useCallback((fields) => {
+    return fields.map((f) => ({
+      ...(f._id && /^[a-f\d]{24}$/i.test(f._id) ? { _id: f._id } : {}),
+      clientId: f.clientId,
+      fieldType: f.fieldType,
+      label: f.label || "",
+      placeholder: f.placeholder || "",
+      defaultValue: f.defaultValue ?? "",
+      value: f.value ?? "",
+      required: Boolean(f.required),
+      groupName: f.groupName || "",
+      signatureId: f.signatureId || "",
+      imageData: f.imageData || "",
+      pageNumber: Number(f.pageNumber) || 1,
+      rotation: Number(f.rotation) || 0,
+      position: {
+        x: Number(f.position?.x) || 0,
+        y: Number(f.position?.y) || 0,
+      },
+      width: Math.max(10, Number(f.width) || 150),
+      height: Math.max(10, Number(f.height) || 32),
+      options: Array.isArray(f.options) ? f.options : [],
+      style: f.style || {},
+    }));
+  }, []);
 
-      await axios.put(`${import.meta.env.VITE_BACKEND_URL}/api/v1/pdfs/${pdfId}`, {
-        fields: cleanedFields
-      });
-      // pdf.save("edited_pdf.pdf");
-      // alert("PDF fields saved!");
-    } catch (error) {
-      console.error("Failed to save fields:", error);
-      // alert("Failed to save.");
-    }
-  };
-
-  // Upload a NEW PDF (call this with a File object)
-  const uploadPdf = async (file) => {
-    const formData = new FormData();
-    formData.append('pdfFile', file);
-    // Include fields when uploading a new PDF so the server stores them together
-    if (fields && fields.length > 0) {
-      formData.append('fields', JSON.stringify(fields));
-    }
-    // Optionally: formData.append('name', file.name);
-    try {
-      setLoading(true);
-      const res = await axios.post(`${import.meta.env.VITE_BACKEND_URL}/api/v1/pdfs`, formData);
-      // Optionally redirect to /edit/:res.data.data._id after upload
-      return res.data.data;
-    } catch (err) {
-      console.error("Failed to upload PDF", err);
-      throw err;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Generate preview PDF (merged with fields) — defined before downloadPdf to avoid TDZ
-  const generatePreviewPdf = useCallback(async () => {
-    // If there are no extra fields, reuse the original/source pdf
-    if (!fields || fields.length === 0) {
-      if (localFile) return URL.createObjectURL(localFile);
-      if (pdfUrl) return pdfUrl;
-      throw new Error('No PDF available for preview.');
-    }
-
-    // Load PDF bytes (from local file or remote url)
-    let arrayBuffer;
-    if (localFile) {
-      arrayBuffer = await localFile.arrayBuffer();
-    } else if (pdfUrl) {
-      const res = await axios.get(pdfUrl, { responseType: 'arraybuffer' });
-      arrayBuffer = res.data;
-    } else {
-      throw new Error('No PDF available to generate preview.');
-    }
-
-    const pdfDoc = await PDFDocument.load(arrayBuffer);
-    const helveticaFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
-
-    // We assume viewer renders pages at width 800px (see PdfViewer Page width prop)
-    const viewerRenderWidth = 800;
-
-    for (const field of fields) {
-      const pageIndex = Math.max(0, (field.pageNumber || 1) - 1);
-      if (pageIndex >= pdfDoc.getPageCount()) continue;
-      const page = pdfDoc.getPage(pageIndex);
-      const pageWidth = page.getWidth();
-      const pageHeight = page.getHeight();
-
-      const scale = pageWidth / viewerRenderWidth;
-
-      const x = (field.position?.x || 0) * scale;
-      // Convert y from top-origin (viewer) to bottom-origin (PDF)
-      const yTop = (field.position?.y || 0) * scale;
-      const width = (field.width || 200) * scale;
-      const height = (field.height || 40) * scale;
-      const y = pageHeight - yTop - height;
-
-      // Draw a white background for the field (so it sits above PDF content)
-      // NOTE: no outer border - input fields should appear without border in preview/download
-      page.drawRectangle({
-        x,
-        y,
-        width,
-        height,
-        color: rgb(1, 1, 1),
-      });
-
-      const fontSize = Math.max(8, Math.min(14, height / 4));
-
-      if (field.fieldType === 'text' || field.fieldType === 'dropdown') {
-        const textToDraw = field.value || field.label || '';
-        page.drawText(textToDraw, {
-          x: x + 4,
-          y: y + height - fontSize - 4,
-          size: fontSize,
-          font: helveticaFont,
-          color: rgb(0, 0, 0),
-          maxWidth: width - 8,
+  const handleSave = useCallback(
+    async ({ silent = false } = {}) => {
+      if (!pdfId) return null;
+      const snapshot = latestStateRef.current;
+      try {
+        setSaving(true);
+        const res = await pdfApi.update(pdfId, {
+          name: (snapshot.docName || "").trim() || "Untitled Document.pdf",
+          status: snapshot.status === "completed" ? "completed" : "draft",
+          coordinateSpace: "pdfPoints",
+          fields: serializeFields(snapshot.fields),
         });
-      } else if (field.fieldType === 'checkbox' || field.fieldType === 'radio') {
-        const label = field.label || '';
-        const boxX = x + 6;
-        // slightly smaller boxes for checkbox/radio
-        const boxSize = Math.max(6, Math.min(10, fontSize + 1, height - 10));
-        const boxY = y + (height - boxSize) / 2;
+        const updated = res.data?.data;
+        dispatch({ type: "MARK_SAVED", savedFields: updated?.fields });
+        if (!silent) toast.success("Changes saved");
+        return updated;
+      } catch (err) {
+        toast.error(getErrorMessage(err, "Failed to save changes"));
+        throw err;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [pdfId, serializeFields, toast]
+  );
 
-        if (field.fieldType === 'checkbox') {
-          // checkbox: small square with optional checkmark
-          page.drawRectangle({ x: boxX, y: boxY, width: boxSize, height: boxSize, borderColor: rgb(0,0,0), borderWidth: 1, color: rgb(1,1,1) });
-          if (String(field.value) === 'true') {
-            page.drawLine({ start: { x: boxX + 2, y: boxY + boxSize/2 }, end: { x: boxX + boxSize/2, y: boxY + 3 }, thickness: 1.2, color: rgb(0,0,0) });
-            page.drawLine({ start: { x: boxX + boxSize/2 - 1, y: boxY + 3 }, end: { x: boxX + boxSize - 2, y: boxY + boxSize - 3 }, thickness: 1.2, color: rgb(0,0,0) });
+  // Debounced autosave (2.5s) for existing saved documents
+  useEffect(() => {
+    if (!pdfId || !state.isDirty) return;
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = setTimeout(() => {
+      handleSave({ silent: true }).catch(() => {});
+    }, 2500);
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, [pdfId, state.isDirty, state.fields, state.docName, state.status, handleSave]);
+
+  const uploadNewPdf = useCallback(
+    async (file) => {
+      const formData = new FormData();
+      formData.append("pdfFile", file);
+      formData.append("name", state.docName || file.name);
+      if (state.fields.length > 0) {
+        formData.append("fields", JSON.stringify(serializeFields(state.fields)));
+      }
+      try {
+        setSaving(true);
+        const res = await pdfApi.upload(formData);
+        const created = res.data?.data;
+        dispatch({ type: "MARK_SAVED", savedFields: created?.fields });
+        toast.success("PDF uploaded to workspace");
+        return created;
+      } catch (err) {
+        toast.error(getErrorMessage(err, "Failed to upload PDF"));
+        throw err;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [state.docName, state.fields, serializeFields, toast]
+  );
+
+  const generatePreviewPdf = useCallback(async () => {
+    if (!pdfBytes) throw new Error("No PDF loaded");
+    const sigMap = new Map(savedSignatures.map((s) => [s._id, s.imageData]));
+    return generateClientPdfBlobUrl(pdfBytes, state.fields, sigMap);
+  }, [pdfBytes, state.fields, savedSignatures]);
+
+  const downloadExportedPdf = useCallback(
+    async ({ markCompleted = false } = {}) => {
+      const missing = validateRequiredFields(state.fields);
+      if (missing.length > 0) {
+        toast.error(
+          `Please complete required field(s): ${missing
+            .map((m) => m.label || m.fieldType)
+            .slice(0, 3)
+            .join(", ")}`
+        );
+        return false;
+      }
+
+      try {
+        setSaving(true);
+        let blobUrl;
+        if (pdfId) {
+          const res = await pdfApi.exportPdf(pdfId, {
+            fields: serializeFields(state.fields),
+            coordinateSpace: "pdfPoints",
+            markCompleted,
+          });
+          blobUrl = URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }));
+          if (markCompleted) {
+            dispatch({ type: "SET_META", status: "completed" });
+            dispatch({ type: "MARK_SAVED" });
           }
         } else {
-          // radio: draw circular outline and small filled dot when selected
-          const centerX = boxX + boxSize / 2;
-          const centerY = boxY + boxSize / 2;
-          page.drawEllipse({ x: centerX, y: centerY, xScale: boxSize / 2, yScale: boxSize / 2, color: rgb(1,1,1), borderColor: rgb(0,0,0), borderWidth: 1 });
-          if (String(field.value) === 'true') {
-            const dotRadius = Math.max(1.2, boxSize / 5);
-            page.drawEllipse({ x: centerX, y: centerY, xScale: dotRadius, yScale: dotRadius, color: rgb(0,0,0) });
-          }
+          blobUrl = await generatePreviewPdf();
         }
 
-        page.drawText(label, { x: boxX + boxSize + 6, y: boxY + (boxSize - fontSize) / 2, size: fontSize, font: helveticaFont, color: rgb(0,0,0) });
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = state.docName || "exported-document.pdf";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+        toast.success("PDF exported successfully");
+        return true;
+      } catch (err) {
+        toast.error(getErrorMessage(err, "Failed to export PDF"));
+        return false;
+      } finally {
+        setSaving(false);
       }
-    }
+    },
+    [pdfId, state.fields, state.docName, serializeFields, generatePreviewPdf, toast]
+  );
 
-    const pdfBytes = await pdfDoc.save();
-    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-    return URL.createObjectURL(blob);
-  }, [fields, localFile, pdfUrl]);
+  const applyPageOperations = useCallback(
+    async (pagePlan) => {
+      const snapshot = latestStateRef.current;
+      try {
+        setPageUpdating(true);
+        if (pdfId) {
+          if (snapshot.isDirty) {
+            await handleSave({ silent: true });
+          }
+          const res = await pdfApi.applyPageOperations(pdfId, pagePlan);
+          const updated = res.data?.data;
+          const fileRes = await pdfApi.getFileBuffer(pdfId);
+          const bytes = new Uint8Array(fileRes.data);
+          const dims = await extractPageDimsFromBytes(bytes);
 
-  // Download a PDF binary (triggers user download for current pdfId)
-const downloadPdf = useCallback(async () => {
-  // If there are fields present, generate merged PDF client-side and download that
-  try {
-    setLoading(true);
-    if (fields && fields.length > 0) {
-      const mergedUrl = await generatePreviewPdf();
-      const link = document.createElement('a');
-      link.href = mergedUrl;
-      link.setAttribute('download', fileName || 'document.pdf');
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      // Revoke the object URL after a short timeout to ensure download starts
-      setTimeout(() => URL.revokeObjectURL(mergedUrl), 1000);
-      return;
-    }
+          revokeSourceBlob();
+          const blobUrl = URL.createObjectURL(
+            new Blob([bytes], { type: "application/pdf" })
+          );
+          blobUrlRef.current = blobUrl;
 
-    if (!pdfId) return;
+          setPdfBytes(bytes);
+          setPdfSourceUrl(blobUrl);
+          const nextPageCount = Object.keys(dims).length || updated?.pageCount || 1;
+          setNumPages(nextPageCount);
+          setCurrentPage((p) => Math.min(p, nextPageCount));
 
-    // Fallback: fetch the original stored PDF from backend
-    const res = await axios.get(
-      `${import.meta.env.VITE_BACKEND_URL}/api/v1/pdfs/download/${pdfId}`,
-      { responseType: 'blob' }
-    );
-    const url = window.URL.createObjectURL(new Blob([res.data]));
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', fileName || 'document.pdf');
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.URL.revokeObjectURL(url);
-  } catch (error) {
-    console.error('Failed to download PDF', error);
-  } finally {
-    setLoading(false);
-  }
-}, [pdfId, fileName, fields, generatePreviewPdf]);
+          dispatch({
+            type: "INIT_DOCUMENT",
+            fields: updated?.fields || [],
+            coordinateSpace: updated?.coordinateSpace || "pdfPoints",
+            docName: updated?.name || snapshot.docName,
+            status: updated?.status === "completed" ? "completed" : "draft",
+            pageDimensions: dims,
+            lastSavedAt: updated?.updatedAt ? new Date(updated.updatedAt) : new Date(),
+          });
+          toast.success("Page layout updated");
+          return updated;
+        }
 
+        if (!pdfBytes) return null;
+        const result = await applyLocalPagePlan(pdfBytes, pagePlan, snapshot.fields);
+        const dims = await extractPageDimsFromBytes(result.bytes);
+        revokeSourceBlob();
+        const blobUrl = URL.createObjectURL(
+          new Blob([result.bytes], { type: "application/pdf" })
+        );
+        blobUrlRef.current = blobUrl;
+
+        setPdfBytes(result.bytes);
+        setPdfSourceUrl(blobUrl);
+        setNumPages(result.pageCount);
+        setCurrentPage((p) => Math.min(p, result.pageCount));
+
+        dispatch({
+          type: "INIT_DOCUMENT",
+          fields: result.fields,
+          coordinateSpace: "pdfPoints",
+          docName: snapshot.docName,
+          status: snapshot.status,
+          pageDimensions: dims,
+        });
+        toast.success("Page layout updated");
+        return result;
+      } catch (err) {
+        toast.error(getErrorMessage(err, "Failed to update pages"));
+        throw err;
+      } finally {
+        setPageUpdating(false);
+      }
+    },
+    [pdfId, pdfBytes, handleSave, extractPageDimsFromBytes, revokeSourceBlob, toast]
+  );
+
+  const extractPages = useCallback(
+    async (pages, saveToWorkspace = false, customName = undefined) => {
+      if (!pdfId) {
+        toast.info("Upload the PDF first to extract pages.");
+        return null;
+      }
+      try {
+        setSaving(true);
+        const res = await pdfApi.extractPages(pdfId, {
+          pages,
+          saveToWorkspace,
+          name: customName,
+        });
+        if (saveToWorkspace) {
+          toast.success("Extracted pages saved to your dashboard");
+          return res.data?.data;
+        }
+        const url = URL.createObjectURL(new Blob([res.data], { type: "application/pdf" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `${(state.docName || "document").replace(/\.pdf$/i, "")}-pages-${pages.join("-")}.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast.success("Extracted PDF downloaded");
+        return true;
+      } catch (err) {
+        toast.error(getErrorMessage(err, "Failed to extract pages"));
+        return null;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [pdfId, state.docName, toast]
+  );
+
+  const addSignatureRecord = useCallback(
+    async (payload) => {
+      const res = await signatureApi.create(payload);
+      const created = res.data?.data;
+      if (created) {
+        setSavedSignatures((prev) => [created, ...prev]);
+      }
+      return created;
+    },
+    []
+  );
+
+  const deleteSignatureRecord = useCallback(async (sigId) => {
+    await signatureApi.remove(sigId);
+    setSavedSignatures((prev) => prev.filter((s) => s._id !== sigId));
+  }, []);
+
+  const selectedFields = state.fields.filter((f) =>
+    state.selectedIds.includes(f.clientId || f._id)
+  );
 
   return {
-    pdfUrl,
-    fileName,
+    state,
+    dispatch,
+    selectedFields,
+    pdfUrl: pdfSourceUrl,
+    pdfBytes,
     numPages,
-    currentPage,
     setNumPages,
+    currentPage,
     setCurrentPage,
-    setPdfUrl,
     loading,
-    fields,
-    setFields,
+    saving,
+    pageUpdating,
+    savedSignatures,
     handleSave,
-    uploadPdf,
-    downloadPdf,
-    generatePreviewPdf
+    uploadNewPdf,
+    generatePreviewPdf,
+    downloadExportedPdf,
+    applyPageOperations,
+    extractPages,
+    addSignatureRecord,
+    deleteSignatureRecord,
   };
 };

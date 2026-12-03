@@ -1,24 +1,21 @@
-import { Outlet } from 'react-router-dom'
-import { Footer, Header } from './components'
-import * as pdfjsLib from 'pdfjs-dist';
-// import { pdfjs } from 'react-pdf';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url,
-).toString();
-
+import { Outlet, useLocation } from "react-router-dom";
+import "./utils/pdfWorker";
+import Header from "./components/header/Header";
+import Footer from "./components/footer/Footer";
 
 const App = () => {
-  return (
-    <div className="flex flex-col min-h-screen bg-gray-200">
-      <Header />
-        <main className='flex-grow container mx-auto px-4 py-8'>
-          <Outlet />
-        </main>
-      <Footer />
-    </div>
-  )
-}
+  const location = useLocation();
+  const isEditorRoute = location.pathname.startsWith("/edit");
 
-export default App
+  return (
+    <div className="flex flex-col min-h-screen bg-slate-50 text-slate-900">
+      <Header />
+      <main className="flex-1 flex flex-col">
+        <Outlet />
+      </main>
+      {!isEditorRoute && <Footer />}
+    </div>
+  );
+};
+
+export default App;

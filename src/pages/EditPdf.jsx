@@ -1,188 +1,471 @@
-import { useState, useCallback } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import Button from "../components/Button";
-import InputFields from "../components/InputFields";
-import { PreviewModal } from "../components";
+import {
+  CheckCircle2,
+  CloudUpload,
+  Download,
+  Eye,
+  Loader2,
+  PanelLeft,
+  PanelRight,
+  Redo2,
+  Save,
+  Undo2,
+  Upload,
+} from "lucide-react";
 import PdfViewer from "../components/PdfViewer";
-import { FaCloudUploadAlt, FaEye, FaFile, FaSave, FaSpinner, FaUpload } from "react-icons/fa";
-import { usePdf } from '../hooks/usePdf';
-import { BsGear } from "react-icons/bs";
+import PreviewModal from "../components/PreviewModal";
+import ToolSidebar from "../components/editor/ToolSidebar";
+import PropertiesPanel from "../components/editor/PropertiesPanel";
+import SignatureModal from "../components/editor/SignatureModal";
+import { usePdf } from "../hooks/usePdf";
+import { useToast } from "../context/ToastContext";
+import { createFieldTemplate } from "../utils/pdfHelper";
 
 const EditPdf = () => {
   const { id } = useParams();
+  const navigate = useNavigate();
+  const toast = useToast();
+
   const [localFile, setLocalFile] = useState(null);
-  const [isUploading, setIsUploading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [leftOpen, setLeftOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 768
+  );
+  const [rightOpen, setRightOpen] = useState(() =>
+    typeof window === "undefined" ? true : window.innerWidth >= 1024
+  );
+
+  const [sigModalState, setSigModalState] = useState({ open: false, targetFieldId: null });
+  const imageInputRef = useRef(null);
+  const imageTargetFieldIdRef = useRef(null);
 
   const {
-    loading, 
-    fileName, 
-    pdfUrl, 
-    numPages, 
+    state,
+    dispatch,
+    selectedFields,
+    pdfUrl,
+    numPages,
+    setNumPages,
     currentPage,
-    setNumPages, 
-    setCurrentPage, 
-    setPdfUrl, 
-    fields, 
-    setFields,
-    handleSave, 
-    uploadPdf,
-    downloadPdf,
-    generatePreviewPdf
+    setCurrentPage,
+    loading,
+    saving,
+    pageUpdating,
+    savedSignatures,
+    handleSave,
+    uploadNewPdf,
+    generatePreviewPdf,
+    downloadExportedPdf,
+    applyPageOperations,
+    extractPages,
+    addSignatureRecord,
+    deleteSignatureRecord,
   } = usePdf(id, localFile);
 
-  const navigate = useNavigate();
-
-  // file input handler for new PDF uploads
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
-    if (file && file.type === "application/pdf") {
-      setLocalFile(file);
-    } else {
-      alert("Please select a valid PDF file.");
-    }
-  };
-
-  // function to upload new PDF and redirect
-  const handleUpload = async () => {
-    if (!localFile) {
-      alert("Please select a PDF file.");
+    if (!file) return;
+    if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+      toast.error("Please select a valid PDF file (.pdf).");
       return;
     }
-    try {
-      await uploadPdf(localFile);
-      navigate("/");
-    } catch (error) {
-      alert("Failed to upload PDF.", error);
-    }
+    setLocalFile(file);
   };
 
-  const onUploadHandler = async () => {
-    setIsUploading(true);
-    try {
-      if (id) {
-        await handleSave();
-      } else {
-        await handleUpload();
-      }
-    } finally {
-      setIsUploading(false);
+  const handleSaveOrUpload = useCallback(async () => {
+    if (id) {
+      await handleSave();
+      return;
     }
-  };
+    if (!localFile) {
+      toast.error("Choose a PDF file first before uploading.");
+      return;
+    }
+    const created = await uploadNewPdf(localFile);
+    if (created?._id) {
+      setLocalFile(null);
+      navigate(`/edit/${created._id}`, { replace: true });
+    }
+  }, [id, localFile, handleSave, uploadNewPdf, navigate, toast]);
+
+  const handlePreview = useCallback(async () => {
+    if (!pdfUrl) return;
+    try {
+      setIsPreviewLoading(true);
+      setShowPreview(true);
+      const url = await generatePreviewPdf();
+      setPreviewUrl(url);
+    } catch {
+      toast.error("Could not generate PDF preview.");
+      setShowPreview(false);
+    } finally {
+      setIsPreviewLoading(false);
+    }
+  }, [pdfUrl, generatePreviewPdf, toast]);
 
   const closePreview = useCallback(() => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     setShowPreview(false);
   }, [previewUrl]);
 
-  const handlePreview = useCallback(async () => {
-    setIsPreviewLoading(true);
-    const url = await generatePreviewPdf();
-    setPreviewUrl(url);
-    setShowPreview(true);
-    setIsPreviewLoading(false);
-  }, [generatePreviewPdf]);
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      const target = e.target;
+      const isEditingText =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+
+      const mod = e.ctrlKey || e.metaKey;
+
+      if (mod && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleSaveOrUpload().catch(() => {});
+        return;
+      }
+
+      if (e.key === "Escape") {
+        dispatch({ type: "SELECT_FIELD", id: null });
+        return;
+      }
+
+      if (isEditingText) return;
+
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          dispatch({ type: "REDO" });
+        } else {
+          dispatch({ type: "UNDO" });
+        }
+      } else if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        dispatch({ type: "REDO" });
+      } else if (mod && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        dispatch({ type: "DUPLICATE_FIELDS" });
+      } else if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        dispatch({ type: "SELECT_ALL_ON_PAGE", pageNumber: currentPage });
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (state.selectedIds.length > 0) {
+          e.preventDefault();
+          dispatch({ type: "DELETE_FIELDS" });
+        }
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentPage, dispatch, handleSaveOrUpload, state.selectedIds.length]);
+
+  const handleQuickAddField = (fieldType) => {
+    if (!pdfUrl) {
+      toast.info("Load a PDF document first to add fields.");
+      return;
+    }
+    const offset = (state.fields.filter((f) => f.pageNumber === currentPage).length % 6) * 18;
+    const field = createFieldTemplate(fieldType, currentPage, {
+      x: 72 + offset,
+      y: 90 + offset,
+    });
+    dispatch({ type: "ADD_FIELD", field });
+    if (fieldType === "signature") {
+      setSigModalState({ open: true, targetFieldId: field.clientId });
+    } else if (fieldType === "image") {
+      imageTargetFieldIdRef.current = field.clientId;
+      imageInputRef.current?.click();
+    }
+  };
+
+  const handleInsertSavedSignature = (sig) => {
+    if (!pdfUrl) {
+      toast.info("Load a PDF document first.");
+      return;
+    }
+    const field = createFieldTemplate(
+      "signature",
+      currentPage,
+      { x: 90, y: 120 },
+      {
+        label: sig.name,
+        imageData: sig.imageData,
+        signatureId: sig._id,
+        width: 180,
+        height: 68,
+      }
+    );
+    dispatch({ type: "ADD_FIELD", field });
+  };
+
+  const handleApplySignature = ({ imageData, signatureId }) => {
+    if (sigModalState.targetFieldId) {
+      dispatch({
+        type: "UPDATE_FIELD",
+        id: sigModalState.targetFieldId,
+        patch: { imageData, signatureId },
+      });
+    } else {
+      const field = createFieldTemplate(
+        "signature",
+        currentPage,
+        { x: 90, y: 120 },
+        { imageData, signatureId }
+      );
+      dispatch({ type: "ADD_FIELD", field });
+    }
+  };
+
+  const handleImageFileSelected = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/jpg"].includes(file.type)) {
+      toast.error("Please select a PNG or JPEG image.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const targetId = imageTargetFieldIdRef.current;
+      if (targetId) {
+        dispatch({
+          type: "UPDATE_FIELD",
+          id: targetId,
+          patch: { imageData: String(reader.result || "") },
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   return (
-    <div className='flex flex-col min-h-screen bg-gray-200'>
-      <div className='bg-white/50 shadow p-6 rounded-md'>
-        <div className='container mx-auto flex flex-wrap items-center justify-between gap-4'>
-          <div className='flex items-center space-x-4'>
-            {!id && (
-              <>
-                <label
-                  htmlFor="file-upload"
-                  className='cursor-pointer bg-blue-600 text-white font-medium px-4 py-2 rounded hover:bg-blue-700 transition duration-300 inline-flex items-center gap-2'
-                >
-                  <FaUpload />
-                  <span>Choose Pdf</span>
-                </label>
-                <input
-                  id="file-upload"
-                  type="file"
-                  accept=".pdf"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-              </>
-            )}
-            <div className='flex items-center text-gray-600 gap-2'>
-              <FaFile />
-              <span className="truncate max-w-xs">{fileName}</span>
+    <div className="flex flex-col h-[calc(100vh-4rem)] bg-slate-100 overflow-hidden">
+      {/* Top Editor Action Bar */}
+      <div className="bg-white border-b border-slate-200 px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-900 truncate max-w-[180px] sm:max-w-xs">
+              {state.docName}
+            </p>
+            <div className="flex items-center gap-2 text-[11px] text-slate-500">
+              {saving ? (
+                <span className="inline-flex items-center gap-1 text-indigo-600">
+                  <Loader2 className="w-3 h-3 animate-spin" /> Saving...
+                </span>
+              ) : state.isDirty ? (
+                <span className="text-amber-600 font-medium">Unsaved changes</span>
+              ) : id ? (
+                <span className="inline-flex items-center gap-1 text-emerald-600">
+                  <CheckCircle2 className="w-3 h-3" /> Saved
+                </span>
+              ) : (
+                <span>Local draft</span>
+              )}
             </div>
           </div>
-          <div className='flex flex-wrap gap-2'>
-            <Button
-              bgColor="bg-white" 
-              textColor="text-gray-700" 
-              className="border border-gray-300 hover:bg-gray-200"
-              onClick={handlePreview}
-              disabled={isPreviewLoading}
-            >
-              {isPreviewLoading ? (
-                <BsGear className="animate-spin mr-2" />
-              ) : (
-                <FaEye className="mr-2" />
-              )}
-              {isPreviewLoading ? "Generating..." : "Preview"}
-            </Button>
+        </div>
 
-            <Button 
-              bgColor="bg-white"
-              textColor="text-gray-700" 
-              className="border border-gray-300 hover:bg-gray-200"
-              onClick={downloadPdf}
-              disabled={!pdfUrl}
-            >
-              <FaSave />
-              Download
-            </Button>
+        {/* Center Undo/Redo & Panel Toggles */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setLeftOpen((v) => !v)}
+            className={`p-2 rounded-lg border text-xs ${
+              leftOpen
+                ? "bg-slate-100 border-slate-300 text-slate-800"
+                : "border-slate-200 text-slate-500 hover:bg-slate-50"
+            }`}
+            title="Toggle tools sidebar"
+            aria-label="Toggle left sidebar"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "UNDO" })}
+            disabled={state.past.length === 0}
+            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700"
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatch({ type: "REDO" })}
+            disabled={state.future.length === 0}
+            className="p-2 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-35 text-slate-700"
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightOpen((v) => !v)}
+            className={`p-2 rounded-lg border text-xs ${
+              rightOpen
+                ? "bg-slate-100 border-slate-300 text-slate-800"
+                : "border-slate-200 text-slate-500 hover:bg-slate-50"
+            }`}
+            title="Toggle properties panel"
+            aria-label="Toggle right sidebar"
+          >
+            <PanelRight className="w-4 h-4" />
+          </button>
+        </div>
 
-            <Button
-              onClick={onUploadHandler}
-              className={`hover:bg-blue-700 ${isUploading ? "cursor-not-allowed opacity-50" : ""}`}
-              disabled={isUploading}
-            >
-              {isUploading ? (
-                <FaSpinner className="animate-spin mr-2" />
-              ) : (
-                <FaCloudUploadAlt className="mr-2" />
-              )}
-              {isUploading ? (id ? "Updating..." : "Uploading...") : id ? "Update" : "Upload"}
-            </Button>
-          </div>
+        {/* Right Document Actions */}
+        <div className="flex items-center gap-2">
+          {!id && (
+            <>
+              <label
+                htmlFor="editor-pdf-upload"
+                className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Choose PDF</span>
+              </label>
+              <input
+                id="editor-pdf-upload"
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={handlePreview}
+            disabled={!pdfUrl || isPreviewLoading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-medium text-slate-700"
+          >
+            {isPreviewLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Eye className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">Preview</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => downloadExportedPdf({ markCompleted: Boolean(id) })}
+            disabled={!pdfUrl || saving}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-medium text-slate-700"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Export PDF</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSaveOrUpload}
+            disabled={saving || (!id && !localFile)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-xs font-semibold text-white shadow-sm transition"
+          >
+            {saving ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : id ? (
+              <Save className="w-3.5 h-3.5" />
+            ) : (
+              <CloudUpload className="w-3.5 h-3.5" />
+            )}
+            <span>{id ? "Save" : "Save to Workspace"}</span>
+          </button>
         </div>
       </div>
 
+      {/* Main 3-Pane Workspace */}
       {loading && id ? (
-        <div className='flex justify-center items-center h-40'>
-          <BsGear className="h-20 w-20 animate-spin text-blue-300" />
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-500">
+          <Loader2 className="w-10 h-10 animate-spin text-indigo-600" />
+          <p className="text-sm font-medium">Loading PDF workspace...</p>
         </div>
       ) : (
-        <div className="flex flex-col md:flex-row pt-4 gap-6">
-          <div className="md:w-1/2 lg:w-1/4">
-            <InputFields />
-          </div>
-          <div className="md:w-3/4 bg-white rounded-lg p-6">
+        <div className="relative flex-1 flex min-h-0 overflow-hidden">
+          {leftOpen && (
+            <div className="absolute md:static inset-y-0 left-0 z-30 w-64 shrink-0 bg-white border-r border-slate-200 overflow-hidden flex flex-col shadow-xl md:shadow-none">
+              <ToolSidebar
+                pdfId={id}
+                pdfUrl={pdfUrl}
+                numPages={numPages}
+                currentPage={currentPage}
+                pageUpdating={pageUpdating}
+                savedSignatures={savedSignatures}
+                onSelectPage={setCurrentPage}
+                onQuickAddField={handleQuickAddField}
+                onInsertSavedSignature={handleInsertSavedSignature}
+                onApplyPageOperations={applyPageOperations}
+                onExtractPages={extractPages}
+              />
+            </div>
+          )}
+
+          <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
             <PdfViewer
-              pdfId={id}
               pdfUrl={pdfUrl}
               numPages={numPages}
               currentPage={currentPage}
               setNumPages={setNumPages}
               setCurrentPage={setCurrentPage}
-              setPdfUrl={setPdfUrl}
-              fields={fields}
-              setFields={setFields}
+              state={state}
+              dispatch={dispatch}
+              onOpenSignatureModal={(fieldId) =>
+                setSigModalState({ open: true, targetFieldId: fieldId })
+              }
+              onOpenImagePicker={(fieldId) => {
+                imageTargetFieldIdRef.current = fieldId;
+                imageInputRef.current?.click();
+              }}
             />
           </div>
+
+          {rightOpen && (
+            <div className="absolute md:static inset-y-0 right-0 z-30 w-72 shrink-0 bg-white border-l border-slate-200 overflow-y-auto shadow-xl md:shadow-none">
+              <PropertiesPanel
+                selectedFields={selectedFields}
+                currentPage={currentPage}
+                state={state}
+                dispatch={dispatch}
+                onOpenSignatureModal={(fieldId) =>
+                  setSigModalState({ open: true, targetFieldId: fieldId })
+                }
+                onOpenImagePicker={(fieldId) => {
+                  imageTargetFieldIdRef.current = fieldId;
+                  imageInputRef.current?.click();
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
+
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg"
+        onChange={handleImageFileSelected}
+        className="hidden"
+      />
+
+      <SignatureModal
+        isOpen={sigModalState.open}
+        onClose={() => setSigModalState({ open: false, targetFieldId: null })}
+        onApplySignature={handleApplySignature}
+        savedSignatures={savedSignatures}
+        onSaveSignature={addSignatureRecord}
+        onDeleteSignature={deleteSignatureRecord}
+      />
 
       <PreviewModal
         showPreview={showPreview}
@@ -190,7 +473,6 @@ const EditPdf = () => {
         previewUrl={previewUrl}
         closePreview={closePreview}
       />
-
     </div>
   );
 };
