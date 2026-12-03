@@ -1,15 +1,17 @@
 import Header from "./header/Header.jsx";
 import Footer from "./footer/Footer.jsx";
 import Button from "./Button.jsx";
-import InputFields from "./InputFields.jsx";
 import PdfViewer from "./PdfViewer.jsx";
 import PreviewModal from "./PreviewModal.jsx";
+import ProtectedRoute from "./ProtectedRoute.jsx";
+import GuestRoute from "./GuestRoute.jsx";
 
 export {
   Header,
   Footer,
   Button,
-  InputFields,
   PdfViewer,
-  PreviewModal
-}
+  PreviewModal,
+  ProtectedRoute,
+  GuestRoute,
+};
