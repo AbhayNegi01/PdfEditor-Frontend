@@ -84,6 +84,11 @@ describe("pdfHelper coordinate and validation utilities", () => {
     const loadedRot = await PDFDocument.load(rotated.bytes);
     expect(loadedRot.getPage(0).getSize()).toEqual({ width: 800, height: 600 });
 
+    const rotatedCcw = await applyLocalPagePlan(bytes, [{ sourcePage: 1, rotateDelta: -90 }], [field]);
+    expect(rotatedCcw.pageCount).toBe(1);
+    const loadedRotCcw = await PDFDocument.load(rotatedCcw.bytes);
+    expect(loadedRotCcw.getPage(0).getSize()).toEqual({ width: 800, height: 600 });
+
     const duplicated = await applyLocalPagePlan(
       bytes,
       [

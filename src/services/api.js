@@ -93,8 +93,9 @@ export const authApi = {
   login: (payload) => apiClient.post("/auth/login", payload),
   logout: () => apiClient.post("/auth/logout"),
   me: () => apiClient.get("/auth/me"),
-  forgotPassword: (email) => apiClient.post("/auth/forgot-password", { email }),
-  resetPassword: (payload) => apiClient.post("/auth/reset-password", payload),
+  // forgotPassword: (email) => apiClient.post("/auth/forgot-password", { email }),
+  // verifyOtp: (payload) => apiClient.post("/auth/verify-otp", payload),
+  // resetPassword: (payload) => apiClient.post("/auth/reset-password", payload),
 };
 
 export const pdfApi = {

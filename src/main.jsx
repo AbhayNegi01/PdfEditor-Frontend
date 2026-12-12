@@ -8,17 +8,17 @@ import "./index.css";
 import App from "./App.jsx";
 import { AuthProvider } from "./context/AuthContext.jsx";
 import { ToastProvider } from "./context/ToastContext.jsx";
-import ProtectedRoute from "./components/ProtectedRoute.jsx";
-import GuestRoute from "./components/GuestRoute.jsx";
+import ProtectedRoute from "./routes/ProtectedRoute.jsx";
+import GuestRoute from "./routes/GuestRoute.jsx";
 import Landing from "./pages/Landing.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import EditPdf from "./pages/EditPdf.jsx";
 import Tools from "./pages/Tools.jsx";
 import {
-  ForgotPassword,
+  // ForgotPassword,
   Login,
   Register,
-  ResetPassword,
+  // ResetPassword,
 } from "./pages/AuthPages.jsx";
 
 const router = createBrowserRouter([
@@ -43,22 +43,23 @@ const router = createBrowserRouter([
           </GuestRoute>
         ),
       },
-      {
-        path: "forgot-password",
-        element: (
-          <GuestRoute>
-            <ForgotPassword />
-          </GuestRoute>
-        ),
-      },
-      {
-        path: "reset-password",
-        element: (
-          <GuestRoute>
-            <ResetPassword />
-          </GuestRoute>
-        ),
-      },
+      // TODO: Re-enable forgot/reset password routes when email OTP flow is ready
+      // {
+      //   path: "forgot-password",
+      //   element: (
+      //     <GuestRoute>
+      //       <ForgotPassword />
+      //     </GuestRoute>
+      //   ),
+      // },
+      // {
+      //   path: "reset-password",
+      //   element: (
+      //     <GuestRoute>
+      //       <ResetPassword />
+      //     </GuestRoute>
+      //   ),
+      // },
       {
         path: "dashboard",
         element: (

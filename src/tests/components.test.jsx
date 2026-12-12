@@ -3,12 +3,19 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ToastProvider } from "../context/ToastContext";
 import PropertiesPanel from "../components/editor/PropertiesPanel";
-import GuestRoute from "../components/GuestRoute";
+import PageThumbnails from "../components/editor/PageThumbnails";
+import GuestRoute from "../routes/GuestRoute";
 import Header from "../components/header/Header";
 import { Login, Register } from "../pages/AuthPages";
 import Dashboard from "../pages/Dashboard";
 import { initialEditorState } from "../context/editorReducer";
 import { createFieldTemplate } from "../utils/pdfHelper";
+
+vi.mock("react-pdf", () => ({
+  pdfjs: { GlobalWorkerOptions: { workerSrc: "" } },
+  Document: ({ children }) => <div>{children}</div>,
+  Page: ({ pageNumber }) => <div>Page Canvas {pageNumber}</div>,
+}));
 
 const mockRegister = vi.fn();
 const mockLogout = vi.fn();
@@ -226,5 +233,33 @@ describe("Frontend Component & Form Validation Tests", () => {
     await waitFor(() => {
       expect(mockLogout).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("PageThumbnails supports both anticlockwise and clockwise 90° page rotation", () => {
+    const onApplyPageOperations = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PageThumbnails
+        pdfId="pdf1"
+        pdfUrl="blob:sample"
+        numPages={2}
+        currentPage={1}
+        pageUpdating={false}
+        onSelectPage={vi.fn()}
+        onApplyPageOperations={onApplyPageOperations}
+        onExtractPages={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Rotate page 1 anticlockwise" }));
+    expect(onApplyPageOperations).toHaveBeenCalledWith([
+      { sourcePage: 1, rotateDelta: -90 },
+      { sourcePage: 2, rotateDelta: 0 },
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Rotate page 2 clockwise" }));
+    expect(onApplyPageOperations).toHaveBeenCalledWith([
+      { sourcePage: 1, rotateDelta: 0 },
+      { sourcePage: 2, rotateDelta: 90 },
+    ]);
   });
 });

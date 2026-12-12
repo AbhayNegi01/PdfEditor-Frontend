@@ -7,6 +7,7 @@ import {
   CopyPlus,
   FileOutput,
   Loader2,
+  RotateCcw,
   RotateCw,
   Trash2,
 } from "lucide-react";
@@ -104,9 +105,9 @@ const PageThumbnails = ({
       rotateDelta: 0,
     }));
 
-  const handleRotatePage = (pageNum) => {
+  const handleRotatePage = (pageNum, delta = 90) => {
     const plan = buildBasePlan().map((item) =>
-      item.sourcePage === pageNum ? { ...item, rotateDelta: 90 } : item
+      item.sourcePage === pageNum ? { ...item, rotateDelta: delta } : item
     );
     onApplyPageOperations(plan);
   };
@@ -199,10 +200,20 @@ const PageThumbnails = ({
                 <button
                   type="button"
                   disabled={pageUpdating}
-                  onClick={() => handleRotatePage(pageNum)}
+                  onClick={() => handleRotatePage(pageNum, -90)}
+                  className="p-1 rounded hover:bg-slate-200 text-slate-600 disabled:opacity-30"
+                  title="Rotate 90° anticlockwise"
+                  aria-label={`Rotate page ${pageNum} anticlockwise`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={pageUpdating}
+                  onClick={() => handleRotatePage(pageNum, 90)}
                   className="p-1 rounded hover:bg-slate-200 text-slate-600 disabled:opacity-30"
                   title="Rotate 90° clockwise"
-                  aria-label={`Rotate page ${pageNum}`}
+                  aria-label={`Rotate page ${pageNum} clockwise`}
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                 </button>
