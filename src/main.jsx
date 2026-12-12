@@ -15,10 +15,8 @@ import Dashboard from "./pages/Dashboard.jsx";
 import EditPdf from "./pages/EditPdf.jsx";
 import Tools from "./pages/Tools.jsx";
 import {
-  // ForgotPassword,
   Login,
   Register,
-  // ResetPassword,
 } from "./pages/AuthPages.jsx";
 
 const router = createBrowserRouter([
@@ -43,23 +41,6 @@ const router = createBrowserRouter([
           </GuestRoute>
         ),
       },
-      // TODO: Re-enable forgot/reset password routes when email OTP flow is ready
-      // {
-      //   path: "forgot-password",
-      //   element: (
-      //     <GuestRoute>
-      //       <ForgotPassword />
-      //     </GuestRoute>
-      //   ),
-      // },
-      // {
-      //   path: "reset-password",
-      //   element: (
-      //     <GuestRoute>
-      //       <ResetPassword />
-      //     </GuestRoute>
-      //   ),
-      // },
       {
         path: "dashboard",
         element: (
